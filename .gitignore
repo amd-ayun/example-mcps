@@ -1,0 +1,24 @@
+# Corporate CA certificates — never commit these
+corp_cert.crt
+*.crt
+*.pem
+
+# Environment files with local secrets
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+*.egg-info/
+
+# uv
+.python-version
+
+# IDE
+.vscode/
+.idea/

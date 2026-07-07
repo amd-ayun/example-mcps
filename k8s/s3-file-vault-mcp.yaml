@@ -1,0 +1,110 @@
+# ── S3 File Vault MCP ─────────────────────────────────────────────────────────
+# Depends on: an S3-compatible store (MinIO, AWS S3, or equivalent).
+# For AWS S3: remove S3_ENDPOINT_URL. For MinIO in-cluster: set the service URL.
+# For real AWS: replace aws-access-key-id / aws-secret-access-key with an
+# IAM role annotation on the ServiceAccount (IRSA) and remove the secret refs.
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: s3-file-vault-mcp-config
+  namespace: yun
+data:
+  S3_ENDPOINT_URL:    "http://minio.yun.svc.cluster.local:9000"
+  S3_BUCKET_NAME:     "file-vault"
+  AWS_DEFAULT_REGION: "us-east-1"
+  MCP_PORT:           "5002"
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: s3-file-vault-mcp
+  namespace: yun
+  labels:
+    app: s3-file-vault-mcp
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: s3-file-vault-mcp
+  template:
+    metadata:
+      labels:
+        app: s3-file-vault-mcp
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+
+      containers:
+        - name: s3-file-vault-mcp
+          image: ayunamd/s3-file-vault-mcp:0.1.0   # replace with your image
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 5002
+              protocol: TCP
+
+          envFrom:
+            - configMapRef:
+                name: s3-file-vault-mcp-config
+
+          env:
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: mcp-secrets
+                  key: aws-access-key-id
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: mcp-secrets
+                  key: aws-secret-access-key
+
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "256Mi"
+
+          livenessProbe:
+            tcpSocket:
+              port: 5002
+            initialDelaySeconds: 15
+            periodSeconds: 30
+            failureThreshold: 3
+
+          readinessProbe:
+            tcpSocket:
+              port: 5002
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            failureThreshold: 3
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: s3-file-vault-mcp
+  namespace: yun
+  labels:
+    app: s3-file-vault-mcp
+spec:
+  selector:
+    app: s3-file-vault-mcp
+  ports:
+    - name: mcp-http
+      port: 5002
+      targetPort: 5002
+      protocol: TCP
+  type: ClusterIP

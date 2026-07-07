@@ -1,0 +1,154 @@
+services:
+
+  # ── Infrastructure ────────────────────────────────────────────────────────────
+
+  postgres:
+    image: postgres:16
+    ports:
+      - "5433:5432"
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: product_catalog
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+      - ./product-catalog-mcp/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d product_catalog"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  minio:
+    image: minio/minio:latest
+    ports:
+      - "9010:9000"
+      - "9011:9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    command: server /data --console-address :9001
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  minio-init:
+    image: minio/mc:latest
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: >
+      /bin/sh -c "
+        mc alias set local http://minio:9000 minioadmin minioadmin &&
+        mc mb --ignore-existing local/file-vault &&
+        echo 'Bucket file-vault ready'
+      "
+
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.13.4
+    ports:
+      - "9200:9200"
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      ES_JAVA_OPTS: "-Xms512m -Xmx512m"
+    volumes:
+      - es-data:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:9200/_cluster/health | grep -qv '\"status\":\"red\"'"]
+      interval: 10s
+      timeout: 10s
+      retries: 20
+
+  # ── MCP Servers ───────────────────────────────────────────────────────────────
+
+  product-catalog-mcp:
+    build: ./product-catalog-mcp
+    ports:
+      - "5001:5001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PG_HOST: postgres
+      PG_PORT: 5432
+      PG_USER: postgres
+      PG_PASSWORD: postgres
+      PG_DATABASE: product_catalog
+      MCP_PORT: 5001
+
+  s3-file-vault-mcp:
+    build: ./s3-file-vault-mcp
+    ports:
+      - "5002:5002"
+    depends_on:
+      minio:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+    environment:
+      AWS_ACCESS_KEY_ID: minioadmin
+      AWS_SECRET_ACCESS_KEY: minioadmin
+      AWS_DEFAULT_REGION: us-east-1
+      S3_ENDPOINT_URL: http://minio:9000
+      S3_BUCKET_NAME: file-vault
+      MCP_PORT: 5002
+
+  log-explorer-mcp:
+    build: ./log-explorer-mcp
+    ports:
+      - "5003:5003"
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    environment:
+      ES_URL: http://elasticsearch:9200
+      ES_INDEX: logs
+      MCP_PORT: 5003
+
+  # ── Seed jobs (opt-in) ────────────────────────────────────────────────────────
+  # Run with:  docker compose --profile seed up seed-s3 seed-logs
+  # Reuse the built server images; seed.py is bind-mounted so it never ships in
+  # the deployed image. Postgres seeds itself via init.sql (no job needed).
+
+  seed-s3:
+    profiles: ["seed"]
+    image: example-mcps-s3-file-vault-mcp
+    depends_on:
+      minio:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+    environment:
+      AWS_ACCESS_KEY_ID: minioadmin
+      AWS_SECRET_ACCESS_KEY: minioadmin
+      AWS_DEFAULT_REGION: us-east-1
+      S3_ENDPOINT_URL: http://minio:9000
+      S3_BUCKET_NAME: file-vault
+    volumes:
+      - ./s3-file-vault-mcp/seed.py:/app/seed.py:ro
+    command: ["python", "seed.py"]
+    restart: "no"
+
+  seed-logs:
+    profiles: ["seed"]
+    image: example-mcps-log-explorer-mcp
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    environment:
+      ES_URL: http://elasticsearch:9200
+      ES_INDEX: logs
+    volumes:
+      - ./log-explorer-mcp/seed.py:/app/seed.py:ro
+    command: ["python", "seed.py"]
+    restart: "no"
+
+volumes:
+  pg-data:
+  minio-data:
+  es-data:
